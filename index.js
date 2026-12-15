@@ -22,9 +22,6 @@ setupApi.setGetTracksCount(() => trackIndex.length);
 const app = express();
 app.set('trust proxy', true);
 app.use(express.json());
-app.use('/public', express.static(path.join(__dirname, 'public'), { etag: false, maxAge: 0 }));
-app.use('/api/setup', setupApi.router);
-app.get('/setup', (req, res) => res.sendFile(path.join(__dirname, 'public', 'setup.html')));
 
 // WebDAV protocol discovery: intercept OPTIONS /dav before CORS ends with 204
 app.use((req, res, next) => {
@@ -41,6 +38,88 @@ app.use((req, res, next) => {
 });
 
 app.use(cors());
+
+// ── Optional Secret URL Path Protection ────────────────────────────────────
+app.use((req, res, next) => {
+  const currentSecret = getUrlSecret();
+  const prefix = currentSecret ? `/${currentSecret}` : '';
+  const encodedPrefix = currentSecret ? `/${encodeURIComponent(currentSecret)}` : '';
+
+  if (currentSecret) {
+    const matchedPrefix =
+      req.url === prefix || req.url.startsWith(`${prefix}/`) || req.url.startsWith(`${prefix}?`)
+        ? prefix
+        : req.url === encodedPrefix || req.url.startsWith(`${encodedPrefix}/`) || req.url.startsWith(`${encodedPrefix}?`)
+        ? encodedPrefix
+        : null;
+
+    if (matchedPrefix) {
+      req.secretPrefix = currentSecret;
+      let newUrl = req.url.slice(matchedPrefix.length);
+      if (!newUrl.startsWith('/')) {
+        newUrl = '/' + newUrl;
+      }
+      req.url = newUrl;
+      req._parsedUrl = undefined;
+      return next();
+    }
+  }
+
+  // Exempt setup routes, static assets, health monitoring, and icon
+  if (
+    req.path.startsWith('/setup') ||
+    req.path.startsWith('/public') ||
+    req.path.startsWith('/api/setup') ||
+    req.path === '/ping' ||
+    req.path === '/icon.png' ||
+    req.path === '/favicon.ico'
+  ) {
+    return next();
+  }
+
+  // If no secret is configured, allow all traffic directly
+  if (!currentSecret) {
+    return next();
+  }
+
+  // Also support secret via query param or authorization header (Bearer or Basic)
+  if (
+    req.query.secret === currentSecret ||
+    req.headers['x-secret-token'] === currentSecret ||
+    req.headers.authorization === `Bearer ${currentSecret}`
+  ) {
+    req.secretPrefix = currentSecret;
+    return next();
+  }
+
+  if (req.headers.authorization && req.headers.authorization.startsWith('Basic ')) {
+    try {
+      const credentials = Buffer.from(req.headers.authorization.slice(6), 'base64').toString('utf8');
+      const [user, pass] = credentials.split(':');
+      if (user === currentSecret || pass === currentSecret) {
+        req.secretPrefix = '';
+        return next();
+      }
+    } catch (_) {}
+  }
+
+  // For WebDAV clients accessing /dav without credentials, challenge with Basic Auth
+  const isWebDavPath = req.url === '/dav' || req.url.startsWith('/dav/') || req.url.startsWith('/dav?');
+  if (isWebDavPath) {
+    res.setHeader('WWW-Authenticate', 'Basic realm="TeleMusic WebDAV"');
+    return res.status(401).send('Unauthorized: WebDAV requires authentication');
+  }
+
+  console.warn(`[Security] Blocked unauthorized request to ${req.originalUrl || req.url} from ${req.ip}`);
+  return res.status(401).json({
+    error: 'Unauthorized: invalid or missing secret path',
+    message: 'This Telegram Music Addon instance requires a valid secret URL prefix (e.g. /:secret/manifest.json)',
+  });
+});
+
+app.use('/public', express.static(path.join(__dirname, 'public'), { etag: false, maxAge: 0 }));
+app.use('/api/setup', setupApi.router);
+app.get('/setup', (req, res) => res.sendFile(path.join(__dirname, 'public', 'setup.html')));
 
 function cleanEnv(val) {
   if (!val) return '';
@@ -143,19 +222,25 @@ function formatArtistForClient(artistStr) {
   return formatted.trim();
 }
 
-let client = null;
-if (API_ID && API_HASH) {
-  client = new TelegramClient(new StringSession(SESSION_STRING || ''), API_ID, API_HASH, {
-    connectionRetries: 10,
+function createTelegramClient(sessionStr, apiId, apiHash, useWSS = process.env.USE_WSS !== 'false') {
+  const tgClient = new TelegramClient(new StringSession(sessionStr || ''), apiId, apiHash, {
+    connectionRetries: 5,
     autoReconnect: true,
-    useWSS: process.env.USE_WSS !== 'false',
+    useWSS,
     baseLogger: new Logger('none'),
   });
-  client.setLogLevel('none');
+  tgClient.setLogLevel('none');
+  return tgClient;
+}
+
+let client = null;
+if (API_ID && API_HASH) {
+  client = createTelegramClient(SESSION_STRING, API_ID, API_HASH);
 }
 
 let channelEntity = null;
 let isTelegramReady = false;
+let lastTelegramError = null;
 let trackIndex = [];
 let lastIndexed = 0;
 
@@ -1491,82 +1576,6 @@ async function buildTrackIndex() {
 function findTrack(id) {
   return trackIndex.find((t) => t.id === id);
 }
-
-// ── Optional Secret URL Path Protection ────────────────────────────────────
-app.use((req, res, next) => {
-  const currentSecret = getUrlSecret();
-
-  // Exempt setup routes, static assets, health monitoring, and icon
-  if (
-    req.path.startsWith('/setup') ||
-    req.path.startsWith('/public') ||
-    req.path.startsWith('/api/setup') ||
-    req.path === '/ping' ||
-    req.path === '/icon.png' ||
-    req.path === '/favicon.ico'
-  ) {
-    return next();
-  }
-
-  // If no secret is configured, allow all traffic directly
-  if (!currentSecret) {
-    return next();
-  }
-
-  const prefix = `/${currentSecret}`;
-  const encodedPrefix = `/${encodeURIComponent(currentSecret)}`;
-  const matchedPrefix =
-    req.url === prefix || req.url.startsWith(`${prefix}/`) || req.url.startsWith(`${prefix}?`)
-      ? prefix
-      : req.url === encodedPrefix || req.url.startsWith(`${encodedPrefix}/`) || req.url.startsWith(`${encodedPrefix}?`)
-      ? encodedPrefix
-      : null;
-
-  if (matchedPrefix) {
-    req.secretPrefix = currentSecret;
-    let newUrl = req.url.slice(matchedPrefix.length);
-    if (!newUrl.startsWith('/')) {
-      newUrl = '/' + newUrl;
-    }
-    req.url = newUrl;
-    req._parsedUrl = undefined;
-    return next();
-  }
-
-  // Also support secret via query param or authorization header (Bearer or Basic)
-  if (
-    req.query.secret === currentSecret ||
-    req.headers['x-secret-token'] === currentSecret ||
-    req.headers.authorization === `Bearer ${currentSecret}`
-  ) {
-    req.secretPrefix = currentSecret;
-    return next();
-  }
-
-  if (req.headers.authorization && req.headers.authorization.startsWith('Basic ')) {
-    try {
-      const credentials = Buffer.from(req.headers.authorization.slice(6), 'base64').toString('utf8');
-      const [user, pass] = credentials.split(':');
-      if (user === currentSecret || pass === currentSecret) {
-        req.secretPrefix = '';
-        return next();
-      }
-    } catch (_) {}
-  }
-
-  // For WebDAV clients accessing /dav without credentials, challenge with Basic Auth
-  const isWebDavPath = req.url === '/dav' || req.url.startsWith('/dav/') || req.url.startsWith('/dav?');
-  if (isWebDavPath) {
-    res.setHeader('WWW-Authenticate', 'Basic realm="TeleMusic WebDAV"');
-    return res.status(401).send('Unauthorized: WebDAV requires authentication');
-  }
-
-  console.warn(`[Security] Blocked unauthorized request to ${req.originalUrl || req.url} from ${req.ip}`);
-  return res.status(401).json({
-    error: 'Unauthorized: invalid or missing secret path',
-    message: 'This Telegram Music Addon instance requires a valid secret URL prefix (e.g. /:secret/manifest.json)',
-  });
-});
 
 // ── BitChord / Stremio Addon Endpoints ─────────────────────────────────────
 
@@ -2968,6 +2977,7 @@ app.get('/', (req, res) => {
     app: 'BitChord Telegram Music Addon',
     tracksCount: trackIndex.length,
     manifest: `${getBaseUrl(req)}/manifest.json`,
+    ...(!isTelegramReady && lastTelegramError ? { error: lastTelegramError } : {}),
   });
 });
 
@@ -3005,7 +3015,9 @@ async function resolveChannel(channelInput = CHANNEL) {
         return entity;
       }
     }
-  } catch (_) {}
+  } catch (err) {
+    console.warn('[Channel Lookup Error]:', err?.message || err);
+  }
 
   // Fallback to direct resolution for public @usernames (do not query numeric IDs to avoid MTProto RPC errors)
   const isNumeric = /^-?\d+$/.test(target) || /^-?100\d+$/.test(target);
@@ -3076,9 +3088,24 @@ async function isFromBot(msg) {
   return false;
 }
 
+async function connectWithTimeout(tgClient, timeoutMs = 20000) {
+  let timer = null;
+  try {
+    await Promise.race([
+      tgClient.connect(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Telegram connect timed out after ${timeoutMs / 1000}s`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function startTelegramService() {
   if (isTelegramReady) return;
   try {
+    lastTelegramError = null;
     loadCache();
     loadNotificationState();
 
@@ -3088,24 +3115,43 @@ async function startTelegramService() {
     const sessionString = SESSION_STRING || env.TELEGRAM_SESSION_STRING;
 
     if (!client && apiId && apiHash) {
-      client = new TelegramClient(new StringSession(sessionString || ''), apiId, apiHash, {
-        connectionRetries: 10,
-        autoReconnect: true,
-        useWSS: process.env.USE_WSS !== 'false',
-        baseLogger: new Logger('none'),
-      });
-      client.setLogLevel('none');
+      client = createTelegramClient(sessionString, apiId, apiHash);
     }
 
     if (!client) {
+      lastTelegramError = 'Missing TELEGRAM_API_ID or TELEGRAM_API_HASH.';
       console.warn('[Telegram Service] Cannot start: missing API ID or Hash.');
       return;
     }
 
-    await client.connect();
+    const useWSS = process.env.USE_WSS !== 'false';
+    console.log(`[Telegram Service] Connecting to Telegram (${useWSS ? 'WSS' : 'TCP'})...`);
+    try {
+      await connectWithTimeout(client, 20000);
+    } catch (connErr) {
+      if (useWSS && process.env.USE_WSS !== 'true') {
+        console.warn(`[Telegram Service] WSS connect failed (${connErr.message}); retrying over TCP...`);
+        await client.disconnect().catch(() => {});
+        client = createTelegramClient(sessionString, apiId, apiHash, false);
+        await connectWithTimeout(client, 20000);
+      } else {
+        throw connErr;
+      }
+    }
+
+    const authorized = await client.checkAuthorization().catch(() => false);
+    if (!authorized) {
+      lastTelegramError = 'Telegram session is unauthorized or expired. Update TELEGRAM_SESSION_STRING or re-authorize via /setup.';
+      console.error(`[Telegram Service] ${lastTelegramError}`);
+      await client.disconnect().catch(() => {});
+      client = null;
+      return;
+    }
+
     const currentChannel = cleanEnv(process.env.TELEGRAM_CHANNEL) || env.TELEGRAM_CHANNEL || CHANNEL;
     channelEntity = await resolveChannel(currentChannel);
     if (!channelEntity) {
+      lastTelegramError = `Could not access or find channel "${currentChannel}". Check permissions or channel ID.`;
       logCli('CHANNEL', `Could not access or find channel: ${BOLD}"${currentChannel}"${RESET}. Check permissions or channel ID.`);
       return;
     }
@@ -3244,6 +3290,7 @@ async function startTelegramService() {
 
 
     isTelegramReady = true;
+    lastTelegramError = null;
 
     try {
       await buildTrackIndex();
@@ -3264,7 +3311,8 @@ async function startTelegramService() {
       console.error('Initial indexing error:', err.message);
     }
   } catch (err) {
-    console.error('[Telegram Init Error]:', err.message);
+    lastTelegramError = err?.message || 'Telegram initialization error';
+    console.error('[Telegram Init Error]:', lastTelegramError);
   }
 }
 
@@ -3350,15 +3398,9 @@ function printUrlBanner(label, urlStr) {
         }
         if (!client || !client.connected) {
           const parsedApiId = parseInt(updates.TELEGRAM_API_ID, 10);
-          client = new TelegramClient(new StringSession(updates.TELEGRAM_SESSION_STRING), parsedApiId, updates.TELEGRAM_API_HASH, {
-            connectionRetries: 10,
-            autoReconnect: true,
-            useWSS: process.env.USE_WSS !== 'false',
-            baseLogger: new Logger('none'),
-          });
-          client.setLogLevel('none');
+          client = createTelegramClient(updates.TELEGRAM_SESSION_STRING, parsedApiId, updates.TELEGRAM_API_HASH);
         }
-        if (updates.ENABLE_CLOUDFLARE_TUNNEL !== 'false') {
+        if (setupApi.isTunnelEnabled()) {
           tunnel.startTunnel(parseInt(updates.PORT || PORT, 10)).then(url => {
             const secret = getUrlSecret();
             const secretPath = secret ? `/${secret}` : '';
