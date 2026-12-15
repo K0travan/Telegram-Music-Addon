@@ -18,6 +18,7 @@ const bigInt = require('big-integer');
 const { TelegramClient, utils } = require('telegram');
 const { Logger } = require('telegram/extensions');
 const { StringSession } = require('telegram/sessions');
+const { ConnectionTCPObfuscated } = require('telegram/network');
 const { Api } = require('telegram/tl');
 const { NewMessage } = require('telegram/events');
 const mm = require('music-metadata');
@@ -238,15 +239,18 @@ const TELEGRAM_IPV4_DCS = {
   5: '91.108.56.130',
 };
 
-function createTelegramClient(sessionStr, apiId, apiHash, useWSS = process.env.USE_WSS !== 'false') {
-  const tgClient = new TelegramClient(new StringSession(sessionStr || ''), apiId, apiHash, {
+function createTelegramClient(sessionStr, apiId, apiHash, useWSS = process.env.USE_WSS !== 'false', connectionClass = undefined) {
+  const options = {
     connectionRetries: 5,
     autoReconnect: true,
     useWSS,
     useIPV6: false,
     baseLogger: new Logger('info'),
-  });
-  return tgClient;
+  };
+  if (connectionClass) {
+    options.connection = connectionClass;
+  }
+  return new TelegramClient(new StringSession(sessionStr || ''), apiId, apiHash, options);
 }
 
 function probeTcpReachability(host, port, timeoutMs = 4000) {
@@ -3171,17 +3175,18 @@ async function startTelegramService() {
     const tcpProbe = await probeTcpReachability(targetHost, targetPort, 4000);
     console.log(`[Telegram Service] Target DC${client.session.dcId || '?'} ${targetHost}:${targetPort} | TCP probe: ${tcpProbe} | mode: ${useWSS ? 'WSS' : 'TCP'} | session len: ${sessionString ? sessionString.length : 0}`);
     try {
-      await connectWithTimeout(client, 20000);
+      await connectWithTimeout(client, 15000);
     } catch (connErr) {
-      if (useWSS && process.env.USE_WSS !== 'true') {
-        console.warn(`[Telegram Service] WSS connect failed (${connErr.message}); retrying over TCP...`);
+      if (process.env.USE_WSS !== 'true') {
+        console.warn(`[Telegram Service] Initial connect failed (${connErr.message}); retrying with ConnectionTCPObfuscated on port 443...`);
         await client.disconnect().catch(() => {});
-        client = createTelegramClient(sessionString, apiId, apiHash, false);
+        client = createTelegramClient(sessionString, apiId, apiHash, true, ConnectionTCPObfuscated);
         await client.session.load().catch(() => {});
-        if (client.session.serverAddress && client.session.serverAddress.includes(':') && TELEGRAM_IPV4_DCS[client.session.dcId]) {
-          client.session.setDC(client.session.dcId, TELEGRAM_IPV4_DCS[client.session.dcId], client.session.port || 443);
-        }
-        await connectWithTimeout(client, 20000);
+        const fallbackHost = (client.session.serverAddress && !client.session.serverAddress.includes(':'))
+          ? client.session.serverAddress
+          : (TELEGRAM_IPV4_DCS[client.session.dcId] || TELEGRAM_IPV4_DCS[2]);
+        client.session.setDC(client.session.dcId || 2, fallbackHost, 443);
+        await connectWithTimeout(client, 15000);
       } else {
         throw connErr;
       }
