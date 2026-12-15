@@ -1,4 +1,12 @@
 require('dotenv').config();
+const dns = require('dns');
+const net = require('net');
+if (typeof dns.setDefaultResultOrder === 'function') {
+  dns.setDefaultResultOrder('ipv4first');
+}
+if (typeof net.setDefaultAutoSelectFamily === 'function') {
+  net.setDefaultAutoSelectFamily(false);
+}
 
 const express = require('express');
 const cors = require('cors');
@@ -227,9 +235,9 @@ function createTelegramClient(sessionStr, apiId, apiHash, useWSS = process.env.U
     connectionRetries: 5,
     autoReconnect: true,
     useWSS,
-    baseLogger: new Logger('none'),
+    useIPV6: false,
+    baseLogger: new Logger('warn'),
   });
-  tgClient.setLogLevel('none');
   return tgClient;
 }
 
@@ -3125,7 +3133,7 @@ async function startTelegramService() {
     }
 
     const useWSS = process.env.USE_WSS !== 'false';
-    console.log(`[Telegram Service] Connecting to Telegram (${useWSS ? 'WSS' : 'TCP'})...`);
+    console.log(`[Telegram Service] Connecting to Telegram (${useWSS ? 'WSS' : 'TCP'}, session len: ${sessionString ? sessionString.length : 0})...`);
     try {
       await connectWithTimeout(client, 20000);
     } catch (connErr) {

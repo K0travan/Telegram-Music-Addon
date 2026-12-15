@@ -295,6 +295,7 @@ router.post('/send-code', async (req, res) => {
     const client = new TelegramClient(new StringSession(''), parsedApiId, cleanApiHash, {
       connectionRetries: 10,
       useWSS: true,
+      useIPV6: false,
     });
 
     await client.connect();
