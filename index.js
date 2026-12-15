@@ -230,15 +230,42 @@ function formatArtistForClient(artistStr) {
   return formatted.trim();
 }
 
+const TELEGRAM_IPV4_DCS = {
+  1: '149.154.175.53',
+  2: '149.154.167.51',
+  3: '149.154.175.100',
+  4: '149.154.167.91',
+  5: '91.108.56.130',
+};
+
 function createTelegramClient(sessionStr, apiId, apiHash, useWSS = process.env.USE_WSS !== 'false') {
   const tgClient = new TelegramClient(new StringSession(sessionStr || ''), apiId, apiHash, {
     connectionRetries: 5,
     autoReconnect: true,
     useWSS,
     useIPV6: false,
-    baseLogger: new Logger('warn'),
+    baseLogger: new Logger('info'),
   });
   return tgClient;
+}
+
+function probeTcpReachability(host, port, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    if (!host || !port) return resolve('skipped (missing host/port)');
+    const start = Date.now();
+    const sock = net.createConnection({ host, port, family: 4 });
+    let done = false;
+    const finish = (msg) => {
+      if (done) return;
+      done = true;
+      sock.destroy();
+      resolve(msg);
+    };
+    sock.setTimeout(timeoutMs);
+    sock.on('connect', () => finish(`ok (${Date.now() - start}ms)`));
+    sock.on('timeout', () => finish(`timeout (${timeoutMs}ms)`));
+    sock.on('error', (err) => finish(`error (${err.code || err.message})`));
+  });
 }
 
 let client = null;
@@ -3133,7 +3160,16 @@ async function startTelegramService() {
     }
 
     const useWSS = process.env.USE_WSS !== 'false';
-    console.log(`[Telegram Service] Connecting to Telegram (${useWSS ? 'WSS' : 'TCP'}, session len: ${sessionString ? sessionString.length : 0})...`);
+    await client.session.load().catch(() => {});
+    if (client.session.serverAddress && client.session.serverAddress.includes(':') && TELEGRAM_IPV4_DCS[client.session.dcId]) {
+      const ipv4 = TELEGRAM_IPV4_DCS[client.session.dcId];
+      console.log(`[Telegram Service] Converting IPv6 session DC${client.session.dcId} -> IPv4 ${ipv4}`);
+      client.session.setDC(client.session.dcId, ipv4, client.session.port || 443);
+    }
+    const targetHost = client.session.serverAddress || TELEGRAM_IPV4_DCS[2];
+    const targetPort = client.session.port || 443;
+    const tcpProbe = await probeTcpReachability(targetHost, targetPort, 4000);
+    console.log(`[Telegram Service] Target DC${client.session.dcId || '?'} ${targetHost}:${targetPort} | TCP probe: ${tcpProbe} | mode: ${useWSS ? 'WSS' : 'TCP'} | session len: ${sessionString ? sessionString.length : 0}`);
     try {
       await connectWithTimeout(client, 20000);
     } catch (connErr) {
@@ -3141,11 +3177,16 @@ async function startTelegramService() {
         console.warn(`[Telegram Service] WSS connect failed (${connErr.message}); retrying over TCP...`);
         await client.disconnect().catch(() => {});
         client = createTelegramClient(sessionString, apiId, apiHash, false);
+        await client.session.load().catch(() => {});
+        if (client.session.serverAddress && client.session.serverAddress.includes(':') && TELEGRAM_IPV4_DCS[client.session.dcId]) {
+          client.session.setDC(client.session.dcId, TELEGRAM_IPV4_DCS[client.session.dcId], client.session.port || 443);
+        }
         await connectWithTimeout(client, 20000);
       } else {
         throw connErr;
       }
     }
+    client.setLogLevel('warn');
 
     const authorized = await client.checkAuthorization().catch(() => false);
     if (!authorized) {
