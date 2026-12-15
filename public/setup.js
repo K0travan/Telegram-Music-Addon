@@ -680,6 +680,12 @@
       };
 
       if (navigateAfter) {
+        const sessionCard = document.getElementById('sessionStringCard');
+        const sessionOut = document.getElementById('sessionStringOutput');
+        if (sessionCard && sessionOut && data.sessionString) {
+          sessionOut.value = data.sessionString;
+          sessionCard.classList.remove('hidden');
+        }
         setConfigurationLock(true);
         displayFinalStep(data.manifestUrl, data.tracksCount);
       }
@@ -932,17 +938,30 @@
     }
 
     if (manifestUrl) {
-      fetch(manifestUrl, { cache: 'no-store' })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((m) => {
-          if (m && m.version) {
-            const match = m.version.match(/•\s*(\d[\d,]*)\s*songs?/i);
-            if (match) {
-              updateStep4TrackCount(parseInt(match[1].replace(/,/g, ''), 10));
+      let pollCount = 0;
+      const pollManifest = () => {
+        fetch(manifestUrl, { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((m) => {
+            if (m && m.version) {
+              const match = m.version.match(/•\s*(\d[\d,]*)\s*songs?/i);
+              if (match) {
+                const count = parseInt(match[1].replace(/,/g, ''), 10);
+                updateStep4TrackCount(count);
+                if (count > 0) return;
+              }
             }
-          }
-        })
-        .catch(() => {});
+            if (pollCount++ < 8 && currentStep === 4) {
+              setTimeout(pollManifest, 3000);
+            }
+          })
+          .catch(() => {
+            if (pollCount++ < 8 && currentStep === 4) {
+              setTimeout(pollManifest, 3000);
+            }
+          });
+      };
+      pollManifest();
     }
   }
 
@@ -974,6 +993,7 @@
 
   setupCopyButton('btnCopyManifest', 'manifestUrl');
   setupCopyButton('btnCopyWebdav', 'webdavUrl');
+  setupCopyButton('btnCopySessionString', 'sessionStringOutput');
 
   // ── SVG QR Code Renderer (Clean Standard QR, Cache-Busted) ──────────────
   async function renderSvgQrCode(container, text) {

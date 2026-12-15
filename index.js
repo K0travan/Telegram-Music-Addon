@@ -3149,9 +3149,9 @@ async function startTelegramService() {
     loadNotificationState();
 
     const env = setupApi.readEnvMap();
-    const apiId = API_ID || parseInt(env.TELEGRAM_API_ID, 10);
-    const apiHash = API_HASH || env.TELEGRAM_API_HASH;
-    const sessionString = SESSION_STRING || env.TELEGRAM_SESSION_STRING;
+    const apiId = parseInt(env.TELEGRAM_API_ID, 10) || API_ID;
+    const apiHash = env.TELEGRAM_API_HASH || API_HASH;
+    const sessionString = env.TELEGRAM_SESSION_STRING || SESSION_STRING;
 
     if (!client && apiId && apiHash) {
       client = createTelegramClient(sessionString, apiId, apiHash);
@@ -3367,6 +3367,10 @@ async function startTelegramService() {
   } catch (err) {
     lastTelegramError = err?.message || 'Telegram initialization error';
     console.error('[Telegram Init Error]:', lastTelegramError);
+    if (client) {
+      await client.disconnect().catch(() => {});
+      client = null;
+    }
   }
 }
 
@@ -3450,10 +3454,17 @@ function printUrlBanner(label, urlStr) {
         if (updates.URL_SECRET !== undefined) {
           process.env.URL_SECRET = updates.URL_SECRET;
         }
-        if (!client || !client.connected) {
-          const parsedApiId = parseInt(updates.TELEGRAM_API_ID, 10);
-          client = createTelegramClient(updates.TELEGRAM_SESSION_STRING, parsedApiId, updates.TELEGRAM_API_HASH);
+        if (updates.TELEGRAM_SESSION_STRING) {
+          SESSION_STRING = updates.TELEGRAM_SESSION_STRING;
         }
+        isTelegramReady = false;
+        channelEntity = null;
+        if (client) {
+          await client.disconnect().catch(() => {});
+          client = null;
+        }
+        const parsedApiId = parseInt(updates.TELEGRAM_API_ID, 10);
+        client = createTelegramClient(updates.TELEGRAM_SESSION_STRING, parsedApiId, updates.TELEGRAM_API_HASH);
         if (setupApi.isTunnelEnabled()) {
           tunnel.startTunnel(parseInt(updates.PORT || PORT, 10)).then(url => {
             const secret = getUrlSecret();
@@ -3475,6 +3486,15 @@ function printUrlBanner(label, urlStr) {
         isTelegramReady = false;
         isStartupComplete = false;
         hasInsertedStartupGap = false;
+        channelEntity = null;
+        if (client) {
+          await client.disconnect().catch(() => {});
+          client = null;
+        }
+        const latestEnv = setupApi.readEnvMap();
+        if (latestEnv.TELEGRAM_SESSION_STRING) {
+          SESSION_STRING = latestEnv.TELEGRAM_SESSION_STRING;
+        }
 
         if (setupApi.isTunnelEnabled()) {
           console.log('[Restart] Refreshing Cloudflare HTTPS tunnel...');

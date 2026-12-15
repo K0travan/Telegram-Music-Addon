@@ -675,10 +675,14 @@ router.post('/save', async (req, res) => {
       updates.PUBLIC_URL = String(customPublicUrl).trim().replace(/\/+$/, '');
     }
 
+    const freshSessionString = (activeSetup && activeSetup.sessionString) ? activeSetup.sessionString : null;
+
     writeEnvKeys(updates);
     for (const [k, v] of Object.entries(updates)) {
       process.env[k] = v;
     }
+
+    clearActiveSetup();
 
     let baseOrigin = '';
     if (updates.PUBLIC_URL) {
@@ -717,6 +721,7 @@ router.post('/save', async (req, res) => {
       ok: true,
       manifestUrl,
       tracksCount: getLibraryTracksCount(),
+      ...(freshSessionString ? { sessionString: freshSessionString } : {}),
       config: {
         channel: updates.TELEGRAM_CHANNEL,
         hasSecret: Boolean(updates.URL_SECRET),
