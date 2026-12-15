@@ -8,6 +8,13 @@ if (typeof net.setDefaultAutoSelectFamily === 'function') {
   net.setDefaultAutoSelectFamily(false);
 }
 
+process.on('unhandledRejection', (reason) => {
+  console.warn('[Unhandled Rejection]:', reason?.message || reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[Uncaught Exception]:', err?.message || err);
+});
+
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
@@ -280,6 +287,8 @@ if (API_ID && API_HASH) {
 let channelEntity = null;
 let isTelegramReady = false;
 let lastTelegramError = null;
+let reconnectPromise = null;
+let indexGeneration = 0;
 let trackIndex = [];
 let lastIndexed = 0;
 
@@ -566,7 +575,42 @@ function getBaseUrl(req) {
   return `${proto}://${host}${prefix}`;
 }
 
+async function ensureClientConnected() {
+  if (client && client.connected) return true;
+  if (reconnectPromise) return reconnectPromise;
+  reconnectPromise = (async () => {
+    try {
+      const env = setupApi.readEnvMap();
+      const apiId = parseInt(env.TELEGRAM_API_ID, 10) || API_ID;
+      const apiHash = env.TELEGRAM_API_HASH || API_HASH;
+      const sessionString = env.TELEGRAM_SESSION_STRING || SESSION_STRING;
+      if (!apiId || !apiHash || !sessionString) return false;
+      if (!client) {
+        client = createTelegramClient(sessionString, apiId, apiHash);
+      }
+      if (!client.connected) {
+        await client.session.load().catch(() => {});
+        if (client.session.serverAddress && client.session.serverAddress.includes(':') && TELEGRAM_IPV4_DCS[client.session.dcId]) {
+          client.session.setDC(client.session.dcId, TELEGRAM_IPV4_DCS[client.session.dcId], client.session.port || 443);
+        }
+        await connectWithTimeout(client, 15000);
+      }
+      return Boolean(client && client.connected);
+    } catch (err) {
+      console.warn('[Telegram Reconnect]:', err?.message || err);
+      return false;
+    } finally {
+      reconnectPromise = null;
+    }
+  })();
+  return reconnectPromise;
+}
+
 async function getMediaChunk(media, offset = 0, maxBytes = 128 * 1024) {
+  if (!(await ensureClientConnected())) {
+    return null;
+  }
+
   const chunks = [];
   let downloaded = 0;
   const blockSize = 64 * 1024;
@@ -574,25 +618,43 @@ async function getMediaChunk(media, offset = 0, maxBytes = 128 * 1024) {
   let skipBytes = offset - alignedOffset;
   const totalToFetch = skipBytes + maxBytes;
 
+  let iter = null;
+  let timer = null;
   try {
-    const iter = client.iterDownload({
+    iter = client.iterDownload({
       file: media,
       offset: bigInt(alignedOffset),
       requestSize: blockSize,
     });
-    for await (const chunk of iter) {
-      chunks.push(chunk);
-      downloaded += chunk.length;
-      if (downloaded >= totalToFetch) {
-        iter.left = 0;
-        await iter.close().catch(() => {});
-        break;
+    const fetchPromise = (async () => {
+      for await (const chunk of iter) {
+        if (!client || !client.connected) break;
+        chunks.push(chunk);
+        downloaded += chunk.length;
+        if (downloaded >= totalToFetch) {
+          iter.left = 0;
+          await iter.close().catch(() => {});
+          break;
+        }
       }
-    }
+    })();
+    await Promise.race([
+      fetchPromise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('getMediaChunk timeout')), 15000);
+      }),
+    ]);
+    if (chunks.length === 0) return null;
     const combined = Buffer.concat(chunks);
     return combined.slice(skipBytes, skipBytes + maxBytes);
   } catch (_) {
+    if (iter) {
+      iter.left = 0;
+      await iter.close().catch(() => {});
+    }
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -657,6 +719,7 @@ async function prewarmTrackPreamble(trackId, media, title) {
 
     let hasRefreshed = false;
     while (true) {
+      if (!(await ensureClientConnected())) break;
       const iter = client.iterDownload({
         file: targetMedia,
         offset: bigInt(0),
@@ -1561,13 +1624,26 @@ let isIndexing = false;
 async function buildTrackIndex() {
   if (isIndexing) return;
   isIndexing = true;
+  const myGen = ++indexGeneration;
   fastStartCache.clear();
   try {
+    if (!(await ensureClientConnected())) {
+      console.warn('[Indexer] Skipping track indexing: Telegram client disconnected.');
+      return;
+    }
     const newIndex = [];
     const seenIds = new Set();
     let batchCount = 0;
 
     for await (const msg of client.iterMessages(channelEntity, { waitTime: 0 })) {
+      if (myGen !== indexGeneration) return;
+      if (!client || !client.connected) {
+        const recovered = await ensureClientConnected();
+        if (!recovered) {
+          console.warn('[Indexer] Stopping indexing early: Telegram connection lost.');
+          break;
+        }
+      }
       const msgIdStr = String(msg.id);
       if (seenIds.has(msgIdStr)) continue;
       seenIds.add(msgIdStr);
@@ -2315,6 +2391,9 @@ app.get('/artwork/:id', async (req, res) => {
 
     let targetMedia = media;
     let thumbBuf = null;
+    if (!(await ensureClientConnected())) {
+      return res.status(503).send('Telegram client reconnecting');
+    }
     try {
       thumbBuf = await client.downloadMedia(targetMedia, { thumb: 0 });
     } catch (thumbErr) {
@@ -2569,6 +2648,9 @@ async function streamAudioTrack(trackId, req, res) {
     const preambleChunks = existingCacheBuf ? [existingCacheBuf] : [];
 
     while (bytesSent < bytesNeeded && !isConnectionClosed && !res.writableEnded && !res.destroyed) {
+      if (!(await ensureClientConnected())) {
+        break;
+      }
       const currentBytePos = start + bytesSent;
       // Align request offset to dynamicBlockSize boundary to prevent MTProto 400: OFFSET_INVALID
       const alignedOffset = Math.floor(currentBytePos / dynamicBlockSize) * dynamicBlockSize;
@@ -3459,6 +3541,8 @@ function printUrlBanner(label, urlStr) {
         }
         isTelegramReady = false;
         channelEntity = null;
+        indexGeneration++;
+        isIndexing = false;
         if (client) {
           await client.disconnect().catch(() => {});
           client = null;
@@ -3487,6 +3571,8 @@ function printUrlBanner(label, urlStr) {
         isStartupComplete = false;
         hasInsertedStartupGap = false;
         channelEntity = null;
+        indexGeneration++;
+        isIndexing = false;
         if (client) {
           await client.disconnect().catch(() => {});
           client = null;
