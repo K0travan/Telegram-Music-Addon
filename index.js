@@ -111,7 +111,9 @@ app.use((req, res, next) => {
   if (req.headers.authorization && req.headers.authorization.startsWith('Basic ')) {
     try {
       const credentials = Buffer.from(req.headers.authorization.slice(6), 'base64').toString('utf8');
-      const [user, pass] = credentials.split(':');
+      const colonIdx = credentials.indexOf(':');
+      const user = colonIdx === -1 ? credentials : credentials.slice(0, colonIdx);
+      const pass = colonIdx === -1 ? '' : credentials.slice(colonIdx + 1);
       if (user === currentSecret || pass === currentSecret) {
         req.secretPrefix = '';
         return next();
@@ -1459,6 +1461,7 @@ async function processTrackUpload(newTrack) {
   if (newTrack.keep) {
     trackIndex.unshift(newTrack);
     saveCache();
+    rebuildWebDavFileMap();
     console.log(`[Keep Flag] Track "${newTrack.title}" marked with /keep. Preserving without deduplication.`);
     return newTrack;
   }
@@ -1467,6 +1470,7 @@ async function processTrackUpload(newTrack) {
   if (!existingDup) {
     trackIndex.unshift(newTrack);
     saveCache();
+    rebuildWebDavFileMap();
     queueUploadedTrackLog(newTrack);
     return newTrack;
   }
@@ -1486,6 +1490,7 @@ async function processTrackUpload(newTrack) {
     }
     trackIndex.unshift(newTrack);
     saveCache();
+    rebuildWebDavFileMap();
 
     queueDuplicateNotification({
       action: 'upgrade',
@@ -1672,6 +1677,7 @@ async function buildTrackIndex() {
       if (batchCount % 25 === 0) {
         trackIndex = newIndex;
         saveCache();
+        rebuildWebDavFileMap();
       }
     }
 
@@ -1679,10 +1685,12 @@ async function buildTrackIndex() {
     updateMediaCacheCapacity();
     lastIndexed = Date.now();
     saveCache();
+    rebuildWebDavFileMap();
     await deduplicateEntireLibrary();
     rebuildWebDavFileMap();
   } catch (err) {
     console.error('Error during track indexing:', err.message);
+    rebuildWebDavFileMap();
   } finally {
     isIndexing = false;
   }
@@ -2778,6 +2786,8 @@ function sanitizeWebDavName(name) {
 }
 
 const webDavFileMap = new Map();
+let webDavMapTrackCount = -1;
+let webDavMapLastRef = null;
 
 function getTrackWebDavAlbum(track) {
   if (track && track._webDavAlbum) return track._webDavAlbum;
@@ -2825,10 +2835,15 @@ function rebuildWebDavFileMap() {
     webDavFileMap.set(finalName.toLowerCase(), track.id);
     webDavFileMap.set(encodeURIComponent(finalName).toLowerCase(), track.id);
   }
+  webDavMapTrackCount = trackIndex.length;
+  webDavMapLastRef = trackIndex;
 }
 
 function getTrackIdFromWebDavPath(urlPath) {
   if (!urlPath) return null;
+  if (webDavMapLastRef !== trackIndex || webDavMapTrackCount !== trackIndex.length) {
+    rebuildWebDavFileMap();
+  }
   let decoded = urlPath;
   try {
     decoded = decodeURIComponent(urlPath);
