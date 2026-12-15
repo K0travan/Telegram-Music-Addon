@@ -11,6 +11,56 @@ const tunnel = require('./tunnel');
 const router = express.Router();
 const envPath = path.join(__dirname, '.env');
 
+const ENV_KEYS = [
+  'TELEGRAM_API_ID',
+  'TELEGRAM_API_HASH',
+  'TELEGRAM_SESSION_STRING',
+  'TELEGRAM_CHANNEL',
+  'TELEDRIVE_CHANNEL',
+  'TELEGRAM_PHONE',
+  'PORT',
+  'URL_SECRET',
+  'ACCESS_TOKEN',
+  'PUBLIC_URL',
+  'CUSTOM_PUBLIC_URL',
+  'RENDER_EXTERNAL_URL',
+  'ENABLE_CLOUDFLARE_TUNNEL',
+  'TELEGRAM_BOT_TOKEN',
+  'ENABLE_BOT_SYNC',
+  'ENABLE_CHANNEL_NOTIFICATIONS',
+];
+
+function cleanEnvValue(val) {
+  if (val === undefined || val === null) return '';
+  let s = String(val).trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function normalizeSessionString(val) {
+  let s = cleanEnvValue(val);
+  if (s && s[0] !== '1') {
+    const oneIdx = s.indexOf('1');
+    if (oneIdx !== -1) {
+      s = s.slice(oneIdx);
+    }
+  }
+  return s;
+}
+
+function isCloudHostedRender() {
+  return process.env.RENDER === 'true' || Boolean(process.env.RENDER_EXTERNAL_URL);
+}
+
+function isTunnelEnabled(env = readEnvMap()) {
+  const raw = cleanEnvValue(env.ENABLE_CLOUDFLARE_TUNNEL ?? process.env.ENABLE_CLOUDFLARE_TUNNEL).toLowerCase();
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  return !isCloudHostedRender();
+}
+
 let suggestedSecret = null;
 function getSuggestedSecret() {
   if (!suggestedSecret) {
@@ -102,6 +152,12 @@ function getLibraryTracksCount() {
 
 function readEnvMap() {
   const map = {};
+  for (const key of ENV_KEYS) {
+    const cleaned = cleanEnvValue(process.env[key]);
+    if (cleaned !== '') {
+      map[key] = cleaned;
+    }
+  }
   if (fs.existsSync(envPath)) {
     const lines = fs.readFileSync(envPath, 'utf-8').split('\n');
     for (const line of lines) {
@@ -110,13 +166,15 @@ function readEnvMap() {
       const idx = trimmed.indexOf('=');
       if (idx !== -1) {
         const key = trimmed.slice(0, idx).trim();
-        let val = trimmed.slice(idx + 1).trim();
-        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-          val = val.slice(1, -1);
+        const val = cleanEnvValue(trimmed.slice(idx + 1));
+        if (val !== '') {
+          map[key] = val;
         }
-        map[key] = val;
       }
     }
+  }
+  if (map.TELEGRAM_SESSION_STRING) {
+    map.TELEGRAM_SESSION_STRING = normalizeSessionString(map.TELEGRAM_SESSION_STRING);
   }
   return map;
 }
@@ -189,8 +247,8 @@ router.get('/status', (req, res) => {
     botToken: env.TELEGRAM_BOT_TOKEN || null,
     hasSecret: Boolean(activeSecret),
     urlSecret: activeSecret || getSuggestedSecret(),
-    customPublicUrl: env.PUBLIC_URL || null,
-    enableTunnel: env.ENABLE_CLOUDFLARE_TUNNEL !== 'false',
+    customPublicUrl: env.PUBLIC_URL || env.CUSTOM_PUBLIC_URL || null,
+    enableTunnel: isTunnelEnabled(env),
     tunnelActive: Boolean(tunnel.getTunnelUrl()),
     tunnelUrl: tunnel.getTunnelUrl(),
     tunnelInstalled: tunnel.isInstalled(),
@@ -698,6 +756,8 @@ module.exports = {
   readEnvMap,
   writeEnvKeys,
   isConfigured,
+  isCloudHostedRender,
+  isTunnelEnabled,
   setOnConfigSaved,
   setOnRestart,
   setGetActiveClient,

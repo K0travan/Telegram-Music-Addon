@@ -433,6 +433,11 @@ function getBaseUrl(req) {
     return `${tunnelUrl.replace(/\/+$/, '')}${prefix}`;
   }
 
+  const renderPublic = (process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+  if (renderPublic) {
+    return `${renderPublic}${prefix}`;
+  }
+
   const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
   return `${proto}://${host}${prefix}`;
 }
@@ -3301,7 +3306,7 @@ function printUrlBanner(label, urlStr) {
       }
       console.log('');
 
-      const enableTunnel = process.env.ENABLE_CLOUDFLARE_TUNNEL !== 'false';
+      const enableTunnel = setupApi.isTunnelEnabled();
       if (enableTunnel) {
         tunnel.startTunnel(PORT).then(url => {
           const secret = getUrlSecret();
@@ -3311,10 +3316,13 @@ function printUrlBanner(label, urlStr) {
         }).catch(err => {
           console.warn('[Cloudflare Tunnel Warning]:', err.message);
         });
+      } else if (process.env.RENDER_EXTERNAL_URL) {
+        const renderUrl = process.env.RENDER_EXTERNAL_URL.trim().replace(/\/+$/, '');
+        printUrlBanner('BitChord Addon URL (Render HTTPS)', `${renderUrl}${secretPath}/manifest.json`);
       }
 
       const configured = setupApi.isConfigured();
-      const shouldOpenBrowser = !configured || process.env.OPEN_BROWSER === 'true' || process.argv.includes('--open');
+      const shouldOpenBrowser = !setupApi.isCloudHostedRender() && (!configured || process.env.OPEN_BROWSER === 'true' || process.argv.includes('--open'));
       if (shouldOpenBrowser) {
         setTimeout(() => {
           tryOpenBrowser(`http://localhost:${PORT}/setup`);
@@ -3372,7 +3380,7 @@ function printUrlBanner(label, urlStr) {
         isStartupComplete = false;
         hasInsertedStartupGap = false;
 
-        if (process.env.ENABLE_CLOUDFLARE_TUNNEL !== 'false') {
+        if (setupApi.isTunnelEnabled()) {
           console.log('[Restart] Refreshing Cloudflare HTTPS tunnel...');
           tunnel.stopTunnel();
           try {
