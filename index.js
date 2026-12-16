@@ -2953,7 +2953,19 @@ app.all(['/dav', '/dav/*'], async (req, res) => {
   if (method === 'PROPFIND') {
     res.setHeader('DAV', '1, 2');
     const depth = String(req.headers.depth || '1').trim().toLowerCase();
-    console.log(`[WebDAV] PROPFIND ${req.originalUrl} (depth=${depth}, subPath="${subPath}")`);
+    let propBody = '';
+    if (typeof req.body === 'string') {
+      propBody = req.body;
+    } else if (!req.readableEnded) {
+      propBody = await new Promise((resolve) => {
+        const chunks = [];
+        const t = setTimeout(() => resolve(Buffer.concat(chunks).toString('utf8')), 300);
+        req.on('data', (c) => { if (chunks.reduce((a, b) => a + b.length, 0) < 4096) chunks.push(c); });
+        req.on('end', () => { clearTimeout(t); resolve(Buffer.concat(chunks).toString('utf8')); });
+        req.on('error', () => { clearTimeout(t); resolve(''); });
+      });
+    }
+    console.log(`[WebDAV] PROPFIND ${req.originalUrl} (depth=${depth}, ua="${req.headers['user-agent'] || ''}", ct="${req.headers['content-type'] || ''}") body=${propBody.replace(/\s+/g, ' ').slice(0, 300)}`);
 
     // Root collection request: /dav or /dav/
     if (!subPath) {
