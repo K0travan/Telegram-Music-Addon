@@ -55,6 +55,7 @@ function isCloudHostedRender() {
     process.env.RENDER === 'true' ||
     Boolean(process.env.RENDER_EXTERNAL_URL) ||
     Boolean(process.env.SPACE_ID || process.env.SPACE_HOST) ||
+    Boolean(process.env.ZEABUR || process.env.ZEABUR_SERVICE_ID || process.env.ZEABUR_PROJECT_ID) ||
     Boolean(process.env.KOYEB_SERVICE_ID) ||
     Boolean(process.env.RAILWAY_ENVIRONMENT)
   );
