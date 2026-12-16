@@ -2882,37 +2882,38 @@ function escapeXml(str) {
 }
 
 function buildWebDavCollectionXml(href, displayName, lastMod = new Date().toUTCString()) {
-  let xml = `  <D:response>\n`;
-  xml += `    <D:href>${href}</D:href>\n`;
-  xml += `    <D:propstat>\n`;
-  xml += `      <D:prop>\n`;
-  xml += `        <D:resourcetype><D:collection/></D:resourcetype>\n`;
-  xml += `        <D:displayname>${escapeXml(displayName)}</D:displayname>\n`;
-  xml += `        <D:getlastmodified>${lastMod}</D:getlastmodified>\n`;
-  xml += `      </D:prop>\n`;
-  xml += `      <D:status>HTTP/1.1 200 OK</D:status>\n`;
-  xml += `    </D:propstat>\n`;
-  xml += `  </D:response>\n`;
+  let xml = `  <d:response>\n`;
+  xml += `    <d:href>${href}</d:href>\n`;
+  xml += `    <d:propstat>\n`;
+  xml += `      <d:prop>\n`;
+  xml += `        <d:resourcetype><d:collection/></d:resourcetype>\n`;
+  xml += `        <d:displayname>${escapeXml(displayName)}</d:displayname>\n`;
+  xml += `        <d:getcontenttype>httpd/unix-directory</d:getcontenttype>\n`;
+  xml += `        <d:getlastmodified>${lastMod}</d:getlastmodified>\n`;
+  xml += `      </d:prop>\n`;
+  xml += `      <d:status>HTTP/1.1 200 OK</d:status>\n`;
+  xml += `    </d:propstat>\n`;
+  xml += `  </d:response>\n`;
   return xml;
 }
 
 function buildWebDavFileXml(href, fileName, track) {
   const sizeBytes = track.sizeBytes || 0;
   const mimeType = track.isAtmos ? 'audio/mp4' : (track.mimeType || (track.format === 'flac' ? 'audio/flac' : 'application/octet-stream'));
-  let xml = `  <D:response>\n`;
-  xml += `    <D:href>${href}</D:href>\n`;
-  xml += `    <D:propstat>\n`;
-  xml += `      <D:prop>\n`;
-  xml += `        <D:resourcetype/>\n`;
-  xml += `        <D:displayname>${escapeXml(fileName)}</D:displayname>\n`;
-  xml += `        <D:getcontentlength>${sizeBytes}</D:getcontentlength>\n`;
-  xml += `        <D:getcontenttype>${mimeType}</D:getcontenttype>\n`;
-  xml += `        <D:getetag>&quot;${track.id}-${sizeBytes}&quot;</D:getetag>\n`;
-  xml += `        <D:getlastmodified>Sat, 26 Sep 2026 00:00:00 GMT</D:getlastmodified>\n`;
-  xml += `      </D:prop>\n`;
-  xml += `      <D:status>HTTP/1.1 200 OK</D:status>\n`;
-  xml += `    </D:propstat>\n`;
-  xml += `  </D:response>\n`;
+  let xml = `  <d:response>\n`;
+  xml += `    <d:href>${href}</d:href>\n`;
+  xml += `    <d:propstat>\n`;
+  xml += `      <d:prop>\n`;
+  xml += `        <d:resourcetype/>\n`;
+  xml += `        <d:displayname>${escapeXml(fileName)}</d:displayname>\n`;
+  xml += `        <d:getcontentlength>${sizeBytes}</d:getcontentlength>\n`;
+  xml += `        <d:getcontenttype>${mimeType}</d:getcontenttype>\n`;
+  xml += `        <d:getetag>&quot;${track.id}-${sizeBytes}&quot;</d:getetag>\n`;
+  xml += `        <d:getlastmodified>Sat, 26 Sep 2026 00:00:00 GMT</d:getlastmodified>\n`;
+  xml += `      </d:prop>\n`;
+  xml += `      <d:status>HTTP/1.1 200 OK</d:status>\n`;
+  xml += `    </d:propstat>\n`;
+  xml += `  </d:response>\n`;
   return xml;
 }
 
@@ -2969,7 +2970,7 @@ app.all(['/dav', '/dav/*'], async (req, res) => {
 
     // Root collection request: /dav or /dav/
     if (!subPath) {
-      let xml = `<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n`;
+      let xml = `<?xml version="1.0" encoding="utf-8" ?>\n<d:multistatus xmlns:d="DAV:">\n`;
       xml += buildWebDavCollectionXml(`${basePrefix}/dav/`, 'TeleMusic Library');
 
       if (depth !== '0') {
@@ -2996,7 +2997,7 @@ app.all(['/dav', '/dav/*'], async (req, res) => {
         }
       }
 
-      xml += `</D:multistatus>`;
+      xml += `</d:multistatus>`;
       return res.status(207).set('Content-Type', 'application/xml; charset=utf-8').send(xml);
     }
 
@@ -3004,7 +3005,7 @@ app.all(['/dav', '/dav/*'], async (req, res) => {
     const matchingTracks = trackIndex.filter(t => getTrackWebDavAlbum(t).toLowerCase() === subPath.toLowerCase());
     if (matchingTracks.length > 0) {
       const albumName = getTrackWebDavAlbum(matchingTracks[0]);
-      let xml = `<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n`;
+      let xml = `<?xml version="1.0" encoding="utf-8" ?>\n<d:multistatus xmlns:d="DAV:">\n`;
       xml += buildWebDavCollectionXml(`${basePrefix}/dav/${encodeURIComponent(albumName)}/`, albumName);
       if (depth !== '0') {
         for (const track of matchingTracks) {
@@ -3013,7 +3014,7 @@ app.all(['/dav', '/dav/*'], async (req, res) => {
           xml += buildWebDavFileXml(itemHref, fileName, track);
         }
       }
-      xml += `</D:multistatus>`;
+      xml += `</d:multistatus>`;
       return res.status(207).set('Content-Type', 'application/xml; charset=utf-8').send(xml);
     }
 
@@ -3033,9 +3034,9 @@ app.all(['/dav', '/dav/*'], async (req, res) => {
     const fileName = getTrackWebDavFileName(track);
     const album = getTrackWebDavAlbum(track);
     const itemHref = `${basePrefix}/dav/${encodeURIComponent(album)}/${encodeURIComponent(fileName)}`;
-    let xml = `<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n`;
+    let xml = `<?xml version="1.0" encoding="utf-8" ?>\n<d:multistatus xmlns:d="DAV:">\n`;
     xml += buildWebDavFileXml(itemHref, fileName, track);
-    xml += `</D:multistatus>`;
+    xml += `</d:multistatus>`;
     return res.status(207).set('Content-Type', 'application/xml; charset=utf-8').send(xml);
   }
 
