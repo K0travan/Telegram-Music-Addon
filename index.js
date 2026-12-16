@@ -335,19 +335,28 @@ class SimpleLRU {
   }
 }
 
-const mediaCache = new SimpleLRU(10000);
+const IS_CLOUD_HOSTED = setupApi.isCloudHostedRender();
+const mediaCache = new SimpleLRU(IS_CLOUD_HOSTED ? 1500 : 10000);
 
 function updateMediaCacheCapacity() {
-  const dynamicCap = Math.max(10000, Math.ceil(trackIndex.length * 1.5));
+  const minCap = IS_CLOUD_HOSTED ? 1500 : 10000;
+  const dynamicCap = Math.max(minCap, Math.ceil(trackIndex.length * 1.5));
   if (mediaCache.maxSize !== dynamicCap) {
     mediaCache.maxSize = dynamicCap;
   }
 }
-const fastStartCache = new SimpleLRU(6);
-const FAST_START_BYTES = 6 * 1024 * 1024; // Exactly 12 blocks of 512KB (6.0 MB)
+const fastStartCache = new SimpleLRU(IS_CLOUD_HOSTED ? 4 : 6);
+const FAST_START_BYTES = (IS_CLOUD_HOSTED ? 3 : 6) * 1024 * 1024;
+const TAG_SLICE_BYTES = 256 * 1024;
 
-// LRU cache for audio headers and tag slices (128KB - 256KB, up to 150 tracks)
-const tagSliceCache = new SimpleLRU(150);
+// LRU cache for audio headers and tag slices (<=256KB, copied independently to avoid pinning 3-6MB buffers)
+const tagSliceCache = new SimpleLRU(IS_CLOUD_HOSTED ? 60 : 150);
+
+function setTagSliceCache(trackId, buf) {
+  if (!buf || buf.length === 0) return;
+  const len = Math.min(buf.length, TAG_SLICE_BYTES);
+  tagSliceCache.set(trackId, Buffer.from(buf.subarray(0, len)));
+}
 
 const recentRequests = [];
 function recordRequest(entry) {
@@ -747,8 +756,9 @@ async function prewarmTrackPreamble(trackId, media, title) {
         }
         if (preambleChunks.length > 0) {
           const preamble = Buffer.concat(preambleChunks);
+          preambleChunks.length = 0;
           fastStartCache.set(idStr, preamble);
-          tagSliceCache.set(idStr, preamble.slice(0, Math.min(preamble.length, 256 * 1024)));
+          setTagSliceCache(idStr, preamble);
           if (bytesCollected >= FAST_START_BYTES || !iter.left) {
             const sizeFormatted = preamble.length >= 1024 * 1024
               ? `${(preamble.length / (1024 * 1024)).toFixed(1)} MB`
@@ -2628,9 +2638,9 @@ async function streamAudioTrack(trackId, req, res) {
     const useFastStart = Boolean(cachedPreamble && start < cachedPreamble.length);
 
     if (useFastStart) {
-      const preambleSlice = cachedPreamble.slice(start, Math.min(cachedPreamble.length, start + bytesNeeded));
+      const preambleSlice = cachedPreamble.subarray(start, Math.min(cachedPreamble.length, start + bytesNeeded));
       if (!tagSliceCache.has(trackId)) {
-        tagSliceCache.set(trackId, cachedPreamble.slice(0, Math.min(cachedPreamble.length, 256 * 1024)));
+        setTagSliceCache(trackId, cachedPreamble);
       }
       const canContinue = res.write(preambleSlice);
       bytesSent += preambleSlice.length;
@@ -2641,7 +2651,17 @@ async function streamAudioTrack(trackId, req, res) {
       }
 
       if (bytesSent >= bytesNeeded) {
-        if (!res.writableEnded && !isConnectionClosed) {
+        if (preambleChunks.length > 0 && start === 0) {
+      const existingLen = existingCacheBuf ? existingCacheBuf.length : 0;
+      if (cacheBytesCollected > existingLen) {
+        const partial = Buffer.concat(preambleChunks);
+        fastStartCache.set(trackId, partial);
+        setTagSliceCache(trackId, partial);
+      }
+      preambleChunks.length = 0;
+    }
+
+    if (!res.writableEnded && !isConnectionClosed) {
           res.end();
         }
         return;
@@ -2679,33 +2699,27 @@ async function streamAudioTrack(trackId, req, res) {
           }
 
           if (start === 0 && !tagSliceCache.has(trackId)) {
-            const sliceLen = Math.min(256 * 1024, chunk.length);
-            if (sliceLen > 0) {
-              tagSliceCache.set(trackId, chunk.slice(0, sliceLen));
-            }
+            setTagSliceCache(trackId, chunk);
           }
 
           // Populate/extend fastStartCache up to FAST_START_BYTES only for real playback starts (start === 0)
           // This prevents background tag reads from evicting playing songs from RAM cache!
           if (start === 0 && alignedOffset === cacheBytesCollected && cacheBytesCollected < FAST_START_BYTES) {
             const needed = FAST_START_BYTES - cacheBytesCollected;
-            const slice = chunk.slice(0, needed);
+            const slice = chunk.length > needed ? chunk.subarray(0, needed) : chunk;
             preambleChunks.push(slice);
             cacheBytesCollected += slice.length;
             if (cacheBytesCollected >= FAST_START_BYTES || cacheBytesCollected >= totalSize) {
               const fullPreamble = Buffer.concat(preambleChunks);
+              preambleChunks.length = 0;
               fastStartCache.set(trackId, fullPreamble);
-              tagSliceCache.set(trackId, fullPreamble.slice(0, Math.min(fullPreamble.length, 256 * 1024)));
+              setTagSliceCache(trackId, fullPreamble);
               const sizeFormatted = fullPreamble.length >= 1024 * 1024
                 ? `${(fullPreamble.length / (1024 * 1024)).toFixed(1)} MB`
                 : `${Math.round(fullPreamble.length / 1024)} KB`;
               if (!isWebDav) {
                 logCli('BUFFER', `Prewarmed ${BOLD}${sizeFormatted}${RESET} -> ID: ${BOLD}${trackId}${RESET}`);
               }
-            } else {
-              const partial = Buffer.concat(preambleChunks);
-              fastStartCache.set(trackId, partial);
-              tagSliceCache.set(trackId, partial.slice(0, Math.min(partial.length, 256 * 1024)));
             }
           }
 
@@ -2759,6 +2773,16 @@ async function streamAudioTrack(trackId, req, res) {
         }
         throw iterErr;
       }
+    }
+
+    if (preambleChunks.length > 0 && start === 0) {
+      const existingLen = existingCacheBuf ? existingCacheBuf.length : 0;
+      if (cacheBytesCollected > existingLen) {
+        const partial = Buffer.concat(preambleChunks);
+        fastStartCache.set(trackId, partial);
+        setTagSliceCache(trackId, partial);
+      }
+      preambleChunks.length = 0;
     }
 
     if (!res.writableEnded && !isConnectionClosed) {
@@ -3104,9 +3128,11 @@ app.get('/debug/faststart', (req, res) => {
   });
   res.json({
     fastStartCacheSize: fastStartCache.size,
-    fastStartCapacity: 10,
+    fastStartCapacity: fastStartCache.maxSize,
+    tagSliceCacheSize: tagSliceCache.size,
     mediaCacheSize: mediaCache.size,
     mediaCacheCapacity: mediaCache.maxSize,
+    rssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
     totalTracksInLibrary: trackIndex.length,
     cachedTracks,
   });
