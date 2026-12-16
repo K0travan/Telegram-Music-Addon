@@ -1757,7 +1757,7 @@ app.get('/install', (req, res) => {
 app.get('/manifest.json', (req, res) => {
   const base = getBaseUrl(req);
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=600');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
   res.json({
     id: 'com.personal.telegrammusic',
     name: 'Telegram Music Addon',
