@@ -7,9 +7,6 @@ RUN npm install --omit=dev
 
 COPY . .
 
-RUN chown -R 1000:1000 /app
-USER 1000
-
 EXPOSE 3000
 
 CMD ["node", "index.js"]

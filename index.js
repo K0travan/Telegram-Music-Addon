@@ -165,10 +165,14 @@ const CLEANUP_DUPLICATES_ON_STARTUP = process.env.CLEANUP_DUPLICATES_ON_STARTUP 
 function getUrlSecret() {
   return cleanEnv(process.env.URL_SECRET || process.env.ACCESS_TOKEN);
 }
-const CACHE_FILE = path.join(__dirname, 'tracks_cache.json');
-const CACHE_FILE_GZ = path.join(__dirname, 'tracks_cache.json.gz');
-const CACHE_FILE_BAK = path.join(__dirname, 'tracks_cache.json.gz.bak');
-const CACHE_FILE_TMP = path.join(__dirname, 'tracks_cache.json.gz.tmp');
+const DATA_DIR = cleanEnv(process.env.DATA_DIR) || __dirname;
+if (DATA_DIR !== __dirname) {
+  try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (_) {}
+}
+const CACHE_FILE = path.join(DATA_DIR, 'tracks_cache.json');
+const CACHE_FILE_GZ = path.join(DATA_DIR, 'tracks_cache.json.gz');
+const CACHE_FILE_BAK = path.join(DATA_DIR, 'tracks_cache.json.gz.bak');
+const CACHE_FILE_TMP = path.join(DATA_DIR, 'tracks_cache.json.gz.tmp');
 
 // GramJS StringSession requires the session string to begin with the version character "1"
 if (SESSION_STRING && SESSION_STRING[0] !== '1') {
@@ -585,6 +589,11 @@ function getBaseUrl(req) {
   const hfHost = (process.env.SPACE_HOST || '').trim().replace(/\/+$/, '');
   if (hfHost) {
     return `https://${hfHost}${prefix}`;
+  }
+
+  const railwayDomain = (process.env.RAILWAY_PUBLIC_DOMAIN || '').trim().replace(/\/+$/, '');
+  if (railwayDomain) {
+    return `https://${railwayDomain}${prefix}`;
   }
 
   const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
@@ -1116,7 +1125,7 @@ function isDuplicate(a, b) {
 
 const ENABLE_CHANNEL_NOTIFICATIONS = process.env.ENABLE_CHANNEL_NOTIFICATIONS === 'true';
 
-const NOTIF_STATE_FILE = path.join(__dirname, 'notification_state.json');
+const NOTIF_STATE_FILE = path.join(DATA_DIR, 'notification_state.json');
 const DIGEST_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
 const RETENTION_MS = 12 * 60 * 60 * 1000; // 12 hours
 
@@ -3576,6 +3585,9 @@ function printUrlBanner(label, urlStr) {
       } else if (process.env.SPACE_HOST) {
         const hfUrl = `https://${process.env.SPACE_HOST.trim().replace(/\/+$/, '')}`;
         printUrlBanner('BitChord Addon URL (Hugging Face HTTPS)', `${hfUrl}${secretPath}/manifest.json`);
+      } else if (process.env.RAILWAY_PUBLIC_DOMAIN) {
+        const rwUrl = `https://${process.env.RAILWAY_PUBLIC_DOMAIN.trim().replace(/\/+$/, '')}`;
+        printUrlBanner('BitChord Addon URL (Railway HTTPS)', `${rwUrl}${secretPath}/manifest.json`);
       }
 
       const configured = setupApi.isConfigured();
