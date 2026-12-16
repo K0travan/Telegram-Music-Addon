@@ -51,7 +51,13 @@ function normalizeSessionString(val) {
 }
 
 function isCloudHostedRender() {
-  return process.env.RENDER === 'true' || Boolean(process.env.RENDER_EXTERNAL_URL);
+  return (
+    process.env.RENDER === 'true' ||
+    Boolean(process.env.RENDER_EXTERNAL_URL) ||
+    Boolean(process.env.SPACE_ID || process.env.SPACE_HOST) ||
+    Boolean(process.env.KOYEB_SERVICE_ID) ||
+    Boolean(process.env.RAILWAY_ENVIRONMENT)
+  );
 }
 
 function isTunnelEnabled(env = readEnvMap()) {

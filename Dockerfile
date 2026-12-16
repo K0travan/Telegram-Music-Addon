@@ -1,4 +1,4 @@
-FROM node:18-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 
@@ -7,6 +7,9 @@ RUN npm install --omit=dev
 
 COPY . .
 
-EXPOSE 3000
+RUN chown -R 1000:1000 /app
+USER 1000
+
+EXPOSE 7860
 
 CMD ["node", "index.js"]

@@ -160,7 +160,7 @@ try {
 } catch (e) {
   // Optional local module
 }
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || (process.env.SPACE_ID ? 7860 : 3000);
 const CLEANUP_DUPLICATES_ON_STARTUP = process.env.CLEANUP_DUPLICATES_ON_STARTUP === 'true';
 function getUrlSecret() {
   return cleanEnv(process.env.URL_SECRET || process.env.ACCESS_TOKEN);
@@ -580,6 +580,11 @@ function getBaseUrl(req) {
   const renderPublic = (process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
   if (renderPublic) {
     return `${renderPublic}${prefix}`;
+  }
+
+  const hfHost = (process.env.SPACE_HOST || '').trim().replace(/\/+$/, '');
+  if (hfHost) {
+    return `https://${hfHost}${prefix}`;
   }
 
   const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
@@ -3568,6 +3573,9 @@ function printUrlBanner(label, urlStr) {
       } else if (process.env.RENDER_EXTERNAL_URL) {
         const renderUrl = process.env.RENDER_EXTERNAL_URL.trim().replace(/\/+$/, '');
         printUrlBanner('BitChord Addon URL (Render HTTPS)', `${renderUrl}${secretPath}/manifest.json`);
+      } else if (process.env.SPACE_HOST) {
+        const hfUrl = `https://${process.env.SPACE_HOST.trim().replace(/\/+$/, '')}`;
+        printUrlBanner('BitChord Addon URL (Hugging Face HTTPS)', `${hfUrl}${secretPath}/manifest.json`);
       }
 
       const configured = setupApi.isConfigured();
