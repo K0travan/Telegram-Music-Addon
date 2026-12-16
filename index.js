@@ -2933,6 +2933,7 @@ app.all(['/dav', '/dav/*'], async (req, res) => {
   const basePrefix = req.secretPrefix ? `/${req.secretPrefix}` : '';
 
   if (method === 'OPTIONS') {
+    console.log(`[WebDAV] OPTIONS ${req.originalUrl}`);
     res.setHeader('DAV', '1, 2');
     res.setHeader('MS-Author-Via', 'DAV');
     res.setHeader('Allow', 'OPTIONS, GET, HEAD, PROPFIND');
@@ -2948,38 +2949,43 @@ app.all(['/dav', '/dav/*'], async (req, res) => {
   subPath = subPath.replace(/^\/+/, '').replace(/\/+$/, '');
 
   const segments = subPath ? subPath.split('/') : [];
-  const firstSeg = segments[0] || '';
 
   if (method === 'PROPFIND') {
     res.setHeader('DAV', '1, 2');
-    const depth = req.headers.depth || '1';
+    const depth = String(req.headers.depth || '1').trim().toLowerCase();
+    console.log(`[WebDAV] PROPFIND ${req.originalUrl} (depth=${depth}, subPath="${subPath}")`);
 
     // Root collection request: /dav or /dav/
     if (!subPath) {
       let xml = `<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n`;
-      xml += `  <D:response>\n`;
-      xml += `    <D:href>${basePrefix}/dav/</D:href>\n`;
-      xml += `    <D:propstat>\n`;
-      xml += `      <D:prop>\n`;
-      xml += `        <D:resourcetype><D:collection/></D:resourcetype>\n`;
-      xml += `        <D:displayname>TeleMusic Library</D:displayname>\n`;
-      xml += `        <D:getlastmodified>${new Date().toUTCString()}</D:getlastmodified>\n`;
-      xml += `      </D:prop>\n`;
-      xml += `      <D:status>HTTP/1.1 200 OK</D:status>\n`;
-      xml += `    </D:propstat>\n`;
-      xml += `  </D:response>\n`;
+      xml += buildWebDavCollectionXml(`${basePrefix}/dav/`, 'TeleMusic Library');
 
       if (depth !== '0') {
+        const albumMap = new Map();
         for (const track of trackIndex) {
-          const fileName = getTrackWebDavFileName(track);
           const album = getTrackWebDavAlbum(track);
-          const itemHref = `${basePrefix}/dav/${encodeURIComponent(album)}/${encodeURIComponent(fileName)}`;
-          xml += buildWebDavFileXml(itemHref, fileName, track);
+          if (!albumMap.has(album)) {
+            albumMap.set(album, []);
+          }
+          albumMap.get(album).push(track);
+        }
+
+        const sortedAlbums = Array.from(albumMap.keys()).sort((a, b) => a.localeCompare(b));
+        for (const albumName of sortedAlbums) {
+          const albumHref = `${basePrefix}/dav/${encodeURIComponent(albumName)}/`;
+          xml += buildWebDavCollectionXml(albumHref, albumName);
+          if (depth === 'infinity') {
+            for (const track of albumMap.get(albumName)) {
+              const fileName = getTrackWebDavFileName(track);
+              const itemHref = `${basePrefix}/dav/${encodeURIComponent(albumName)}/${encodeURIComponent(fileName)}`;
+              xml += buildWebDavFileXml(itemHref, fileName, track);
+            }
+          }
         }
       }
 
       xml += `</D:multistatus>`;
-      return res.status(207).set('Content-Type', 'application/xml; charset="utf-8"').send(xml);
+      return res.status(207).set('Content-Type', 'application/xml; charset=utf-8').send(xml);
     }
 
     // Check if subPath is an album collection (e.g. /dav/House%20Of%20Balloons or /dav/House%20Of%20Balloons/)
@@ -2996,7 +3002,7 @@ app.all(['/dav', '/dav/*'], async (req, res) => {
         }
       }
       xml += `</D:multistatus>`;
-      return res.status(207).set('Content-Type', 'application/xml; charset="utf-8"').send(xml);
+      return res.status(207).set('Content-Type', 'application/xml; charset=utf-8').send(xml);
     }
 
     // Specific file PROPFIND: /dav/Album/Artist - Title.flac or /dav/Artist - Title.flac
@@ -3004,6 +3010,7 @@ app.all(['/dav', '/dav/*'], async (req, res) => {
     const trackId = getTrackIdFromWebDavPath(subPath) || getTrackIdFromWebDavPath(targetFile);
     const track = trackId ? findTrack(trackId) : null;
     if (!track) {
+      console.warn(`[WebDAV] PROPFIND 404 for ${req.originalUrl}`);
       return res.status(404).send('Not found');
     }
 
@@ -3017,7 +3024,7 @@ app.all(['/dav', '/dav/*'], async (req, res) => {
     let xml = `<?xml version="1.0" encoding="utf-8" ?>\n<D:multistatus xmlns:D="DAV:">\n`;
     xml += buildWebDavFileXml(itemHref, fileName, track);
     xml += `</D:multistatus>`;
-    return res.status(207).set('Content-Type', 'application/xml; charset="utf-8"').send(xml);
+    return res.status(207).set('Content-Type', 'application/xml; charset=utf-8').send(xml);
   }
 
   if (method === 'GET' || method === 'HEAD') {
