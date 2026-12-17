@@ -31,6 +31,7 @@ const { NewMessage } = require('telegram/events');
 const mm = require('music-metadata');
 const setupApi = require('./setup-api');
 const tunnel = require('./tunnel');
+const autoForward = require('./auto-forward');
 
 setupApi.setGetActiveClient(() => client);
 setupApi.setGetTracksCount(() => trackIndex.length);
@@ -3374,6 +3375,8 @@ async function startTelegramService() {
       await teledrive.initTeleDrive(client, channelEntity, resolveChannel);
     }
 
+    await autoForward.initAutoForward(client, channelEntity, setupApi.readEnvMap);
+
     if (CLEANUP_DUPLICATES_ON_STARTUP) {
       await cleanupOrphanedDuplicateNotices();
     }
@@ -3453,6 +3456,20 @@ async function startTelegramService() {
             });
             if (handled) return;
           }
+
+          const autoForwarded = await autoForward.handleIncomingMessage(
+            message,
+            {
+              client,
+              channelEntity,
+              isAudioDocument,
+              parseTrackMessage,
+              processTrackUpload,
+              readEnvMap: setupApi.readEnvMap,
+            },
+            event.chatId
+          );
+          if (autoForwarded) return;
 
           if (!isMusicChannel) return;
 
