@@ -234,10 +234,10 @@ async function forwardSingleMessage(client, source, message, deps) {
 }
 
 /**
- * Intercept incoming audio files from configured source bots/channels and copy them to the Music channel.
+ * Intercept incoming or edited audio files from configured source bots/channels and copy them to the Music channel.
  * Returns true if the message belonged to a watched source peer.
  */
-async function handleIncomingMessage(message, deps, chatIdFallback = null) {
+async function handleIncomingMessage(message, deps, chatIdFallback = null, isEdit = false) {
   if (sourceMap.size === 0 || !message || !deps?.client || !deps?.channelEntity) {
     return false;
   }
@@ -258,7 +258,11 @@ async function handleIncomingMessage(message, deps, chatIdFallback = null) {
   }
 
   const doc = message.media?.document;
-  if (!doc || !deps.isAudioDocument(doc)) {
+  if (!doc) {
+    return true;
+  }
+  if (!deps.isAudioDocument(doc)) {
+    console.log(`[AutoForward] Skipping non-audio document${isEdit ? ' (edit)' : ''} "${getFileLabel(message)}" from ${source.label} (mime: ${doc.mimeType || 'unknown'})`);
     return true;
   }
 
@@ -267,6 +271,7 @@ async function handleIncomingMessage(message, deps, chatIdFallback = null) {
     return true;
   }
   rememberSourceMsg(dedupeKey);
+  console.log(`[AutoForward] Queued${isEdit ? ' (edited)' : ''} "${getFileLabel(message)}" from ${source.label}...`);
 
   forwardChain = forwardChain
     .then(async () => {

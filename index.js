@@ -28,6 +28,7 @@ const { StringSession } = require('telegram/sessions');
 const { ConnectionTCPObfuscated } = require('telegram/network');
 const { Api } = require('telegram/tl');
 const { NewMessage } = require('telegram/events');
+const { EditedMessage } = require('telegram/events/EditedMessage');
 const mm = require('music-metadata');
 const setupApi = require('./setup-api');
 const tunnel = require('./tunnel');
@@ -3381,11 +3382,24 @@ async function startTelegramService() {
       await cleanupOrphanedDuplicateNotices();
     }
 
+    const getAutoForwardDeps = () => ({
+      client,
+      channelEntity,
+      isAudioDocument,
+      parseTrackMessage,
+      processTrackUpload,
+      readEnvMap: setupApi.readEnvMap,
+    });
+
     // Set up real-time listener for audio uploads, /keep flag, and auto-purge cleaner
     client.addEventHandler(async (event) => {
       try {
         const message = event.message;
         if (!message) return;
+
+        if (await autoForward.handleIncomingMessage(message, getAutoForwardDeps(), event.chatId, false)) {
+          return;
+        }
 
         const isMusicChannel = channelEntity && message.peerId && (utils.getPeerId(message.peerId).toString() === utils.getPeerId(channelEntity).toString());
         const trimmedText = (message.text || message.message || '').trim();
@@ -3457,20 +3471,6 @@ async function startTelegramService() {
             if (handled) return;
           }
 
-          const autoForwarded = await autoForward.handleIncomingMessage(
-            message,
-            {
-              client,
-              channelEntity,
-              isAudioDocument,
-              parseTrackMessage,
-              processTrackUpload,
-              readEnvMap: setupApi.readEnvMap,
-            },
-            event.chatId
-          );
-          if (autoForwarded) return;
-
           if (!isMusicChannel) return;
 
           const track = await parseTrackMessage(message);
@@ -3498,6 +3498,17 @@ async function startTelegramService() {
         console.warn('Real-time event error:', err.message);
       }
     }, new NewMessage({}));
+
+    // Also catch bots that send a "Downloading..." placeholder and edit it into the audio file
+    client.addEventHandler(async (event) => {
+      try {
+        const message = event.message;
+        if (!message) return;
+        await autoForward.handleIncomingMessage(message, getAutoForwardDeps(), event.chatId, true);
+      } catch (err) {
+        console.warn('[AutoForward Edit Event Error]:', err.message);
+      }
+    }, new EditedMessage({}));
 
     // Start 30-minute digest and 12-hour auto-deletion interval checker (checks every 5 minutes)
     setInterval(checkDigestSchedule, 5 * 60 * 1000);
