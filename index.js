@@ -3376,12 +3376,6 @@ async function startTelegramService() {
       await teledrive.initTeleDrive(client, channelEntity, resolveChannel);
     }
 
-    await autoForward.initAutoForward(client, channelEntity, setupApi.readEnvMap);
-
-    if (CLEANUP_DUPLICATES_ON_STARTUP) {
-      await cleanupOrphanedDuplicateNotices();
-    }
-
     const getAutoForwardDeps = () => ({
       client,
       channelEntity,
@@ -3390,6 +3384,12 @@ async function startTelegramService() {
       processTrackUpload,
       readEnvMap: setupApi.readEnvMap,
     });
+
+    await autoForward.initAutoForward(getAutoForwardDeps());
+
+    if (CLEANUP_DUPLICATES_ON_STARTUP) {
+      await cleanupOrphanedDuplicateNotices();
+    }
 
     // Set up real-time listener for audio uploads, /keep flag, and auto-purge cleaner
     client.addEventHandler(async (event) => {
@@ -3588,8 +3588,9 @@ function printUrlBanner(label, urlStr) {
       const secretPath = secretAtStart ? `/${secretAtStart}` : '';
       const localManifest = `http://localhost:${PORT}${secretPath}/manifest.json`;
 
+      const commitSha = cleanEnv(process.env.RAILWAY_GIT_COMMIT_SHA || process.env.RENDER_GIT_COMMIT);
       console.log('');
-      console.log(`  Telegram Music Addon server running on: http://0.0.0.0:${PORT}`);
+      console.log(`  Telegram Music Addon server running on: http://0.0.0.0:${PORT}${commitSha ? ` (commit ${commitSha.slice(0, 7)})` : ''}`);
       console.log(`  Setup Wizard: http://localhost:${PORT}/setup`);
       console.log(`  Local Manifest URL: ${localManifest}`);
       if (secretAtStart) {
@@ -3648,12 +3649,13 @@ function printUrlBanner(label, urlStr) {
         if (updates.TELEGRAM_SESSION_STRING) {
           SESSION_STRING = updates.TELEGRAM_SESSION_STRING;
         }
+        autoForward.stopAutoForward();
         isTelegramReady = false;
         channelEntity = null;
         indexGeneration++;
         isIndexing = false;
         if (client) {
-          await client.disconnect().catch(() => {});
+          await client.destroy().catch(() => client.disconnect().catch(() => {}));
           client = null;
         }
         const parsedApiId = parseInt(updates.TELEGRAM_API_ID, 10);
@@ -3674,6 +3676,7 @@ function printUrlBanner(label, urlStr) {
       setupApi.setOnRestart(async () => {
         console.log('\n[Restart] Refreshing Telegram Music Addon services and cache...');
         require('dotenv').config({ override: true });
+        autoForward.stopAutoForward();
         mediaCache.clear();
         fastStartCache.clear();
         isTelegramReady = false;
@@ -3683,7 +3686,7 @@ function printUrlBanner(label, urlStr) {
         indexGeneration++;
         isIndexing = false;
         if (client) {
-          await client.disconnect().catch(() => {});
+          await client.destroy().catch(() => client.disconnect().catch(() => {}));
           client = null;
         }
         const latestEnv = setupApi.readEnvMap();
